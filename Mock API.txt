@@ -1,0 +1,84 @@
+const express = require('express');
+const jwt = require('jsonwebtoken');
+const bodyParser = require('body-parser');
+const multer = require('multer');
+const app = express();
+const port = 3000;
+
+app.use(bodyParser.json());
+
+// In-memory "database" with sensitive data
+const users = [
+  { id: 1, name: 'Alice', email: 'alice@bank.com', passwordHash: 'weakhash123', balance: 1000, ssn: '123-45-6789' },
+  { id: 2, name: 'Bob', email: 'bob@bank.com', passwordHash: 'weakhash456', balance: 500, ssn: '987-65-4321' }
+];
+
+// Hardcoded weak secret for JWT (Vulnerable: Broken Authentication)
+const jwtSecret = 'weak-secret';
+
+// Vulnerable Endpoint: Broken Authentication (weak JWT, no expiration, insecure handling)
+app.post('/api/login', (req, res) => {
+  const { username, password } = req.body;
+  // Simulate weak check (no hashing, hardcoded comparison)
+  if (username === 'alice' && password === 'password') {
+    const token = jwt.sign({ id: 1 }, jwtSecret);  // No expiration, weak secret
+    res.json({ token });
+  } else if (username === 'bob' && password === 'password') {
+    const token = jwt.sign({ id: 2 }, jwtSecret);
+    res.json({ token });
+  } else {
+    res.status(401).json({ error: 'Invalid credentials' });
+  }
+});
+
+// Middleware for "auth" (Vulnerable: Doesn't verify signature properly in some cases)
+const authMiddleware = (req, res, next) => {
+  const token = req.headers.authorization?.split(' ')[1];
+  if (!token) return res.status(401).json({ error: 'No token' });
+  try {
+    const decoded = jwt.verify(token, jwtSecret);
+    req.user = decoded;
+    next();
+  } catch (err) {
+    res.status(401).json({ error: 'Invalid token' });
+  }
+};
+
+// Vulnerable Endpoint: BOLA & Excessive Data Exposure (API1 & API3)
+app.get('/api/users/:id', authMiddleware, (req, res) => {
+  const userId = parseInt(req.params.id);
+  const user = users.find(u => u.id === userId);
+  if (user) {
+    res.json(user);  // Returns entire object including SSN, hash, balance (excessive exposure); no ownership check (BOLA)
+  } else {
+    res.status(404).json({ error: 'User not found' });
+  }
+});
+
+// Vulnerable Endpoint: Unrestricted Resource Consumption (API4)
+const upload = multer();  // No limits on file size or type
+app.post('/api/upload', authMiddleware, upload.single('file'), (req, res) => {
+  // No rate limiting or payload size check; processes large files indefinitely
+  res.json({ message: 'Upload successful', file: req.file });
+});
+
+// Shadow API (Undocumented, no auth - API9: Improper Inventory Management)
+app.get('/api/shadow/debug', (req, res) => {
+  res.json({ debugInfo: 'Internal server stats', users: users });  // Exposes all data without auth
+});
+
+// Deprecated API (Still active, vulnerable version - API9)
+app.get('/api/v1/old-users/:id', (req, res) => {
+  // No auth at all (even weaker than current)
+  const userId = parseInt(req.params.id);
+  const user = users.find(u => u.id === userId);
+  if (user) {
+    res.json(user);
+  } else {
+    res.status(404).json({ error: 'User not found' });
+  }
+});
+
+app.listen(port, () => {
+  console.log(`Mock API running at http://localhost:${port}`);
+});
